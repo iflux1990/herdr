@@ -95,7 +95,7 @@ switch_ascii_input_source_in_prefix = true
 
 Windows 上の一部のエージェントは `ctrl+v` を受け取り、クリップボード画像を直接読み取れます。Herdr 自身のクリップボード画像リーダーはローカルのネイティブ Windows ペインには配線されていないため、エージェント自身による画像貼り付けはターミナルとエージェントに依存します。`alt+v` などエージェントの画像貼り付けショートカットによって、Herdr が管理するローカルクリップボードブリッジが追加されるわけではありません。リモートクリップボード画像ブリッジは、Linux/macOS/Windows ホストへの `herdr --remote` で別途サポートされます。
 
-Kitty graphics はデフォルトで有効で、外側のターミナルに依存します。Herdr は他のプラットフォームと同様に Windows でも Kitty graphics protocol の出力を送ります。この経路は Windows の WezTerm から WSL 内の Herdr をホストする構成で動作確認されていますが、ネイティブ Windows のターミナルと ConPTY の組み合わせはすべて検証済みではありません。Windows Terminal は Herdr が使う Kitty graphics 経路を提供しません。外側のターミナルがグラフィックス出力を正しく扱えない場合は、`[terminal].kitty_graphics = false` に設定してください。
+Herdr は、クライアントが macOS、Linux、または WSL/SSH 経由で動作している場合に、起動時に外側のターミナルのグラフィックスプロトコルを検出します。WezTerm と Ghostty には Kitty graphics を出力し、Windows Terminal には Herdr クライアントがペインの画像データから生成した Sixel を出力します。この経路は Windows の WezTerm と、WSL 経由で Herdr をホストする Windows Terminal で動作確認されています。ネイティブ Windows ビルドはターミナルを検出できないため、`[terminal]` の `graphics_protocol = "sixel"` を設定しない限り Kitty graphics のままです。その場合の画像サイズは `CSI 16 t` ではなく想定セルサイズから算出されます。ラッパーが能力検出の応答を隠す場合は、`graphics_protocol = "sixel"` または `"kitty"` で明示してください。Windows Terminal 1.22 より前のバージョンは画像プロトコルに対応していないため、`graphics_protocol = "off"`（または `[terminal].kitty_graphics = false`）を使用してください。
 
 ## 既知の注意点
 

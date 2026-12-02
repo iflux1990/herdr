@@ -33,6 +33,7 @@ mod loop_config;
 mod notifications;
 mod shell;
 mod shell_runtime;
+mod sixel;
 mod startup;
 mod state;
 mod terminal_geometry;
@@ -172,6 +173,71 @@ fn negotiated_surface_decoder(
     (reuse || delta || scroll).then(|| protocol::surface_reuse::Decoder::new(delta, scroll))
 }
 
+/// Chooses the host graphics protocol for this connection.
+///
+/// Kitty is preferred when the outer terminal answers the Kitty query. Sixel is
+/// used when the terminal advertises it in DA1 instead. `HERDR_GRAPHICS_PROTOCOL`
+/// overrides detection for testing and for terminals behind wrappers that swallow
+/// the probe replies.
+fn resolve_host_graphics(
+    requested: crate::config::GraphicsProtocolConfig,
+    images_enabled: bool,
+    probe: terminal_setup::HostGraphicsProbe,
+) -> crate::kitty_graphics::HostGraphicsProtocol {
+    let override_value = std::env::var("HERDR_GRAPHICS_PROTOCOL").ok();
+    resolve_host_graphics_with(requested, images_enabled, probe, override_value.as_deref())
+}
+
+fn resolve_host_graphics_with(
+    requested: crate::config::GraphicsProtocolConfig,
+    images_enabled: bool,
+    probe: terminal_setup::HostGraphicsProbe,
+    override_value: Option<&str>,
+) -> crate::kitty_graphics::HostGraphicsProtocol {
+    use crate::config::GraphicsProtocolConfig;
+    use crate::kitty_graphics::HostGraphicsProtocol;
+
+    if !images_enabled {
+        if matches!(
+            requested,
+            GraphicsProtocolConfig::Kitty | GraphicsProtocolConfig::Sixel
+        ) {
+            tracing::warn!(
+                protocol = ?requested,
+                "graphics_protocol is ignored because terminal.kitty_graphics is false; pane images stay disabled"
+            );
+        }
+        return HostGraphicsProtocol::None;
+    }
+    if let Some(value) = override_value {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "kitty" => return HostGraphicsProtocol::Kitty,
+            "sixel" => return HostGraphicsProtocol::Sixel,
+            "off" | "none" | "disabled" => return HostGraphicsProtocol::None,
+            other => tracing::warn!(
+                value = other,
+                "unknown HERDR_GRAPHICS_PROTOCOL; using detection"
+            ),
+        }
+    }
+    match requested {
+        GraphicsProtocolConfig::Auto => {
+            if probe.kitty {
+                HostGraphicsProtocol::Kitty
+            } else if probe.sixel {
+                HostGraphicsProtocol::Sixel
+            } else {
+                // Preserve the historical default when a terminal does not
+                // answer the probe (multiplexers, older emulators).
+                HostGraphicsProtocol::Kitty
+            }
+        }
+        GraphicsProtocolConfig::Kitty => HostGraphicsProtocol::Kitty,
+        GraphicsProtocolConfig::Sixel => HostGraphicsProtocol::Sixel,
+        GraphicsProtocolConfig::Off => HostGraphicsProtocol::None,
+    }
+}
+
 fn run_client_with_mode(
     attach_request: Option<(String, bool)>,
     attach_escape: Option<AttachEscapeState>,
@@ -206,8 +272,10 @@ fn run_client_with_mode(
     let redraw_on_focus_gained = loaded_config.config.ui.redraw_on_focus_gained;
     let host_cursor = loaded_config.config.ui.host_cursor;
     let remote_image_paste_key = client_remote_image_paste_key(&loaded_config.config);
-    let kitty_graphics_enabled =
-        loaded_config.config.kitty_graphics_enabled() && client_rendered_shell;
+    let requested_graphics = loaded_config.config.graphics_protocol();
+    let kitty_graphics_enabled = loaded_config.config.kitty_graphics_enabled()
+        && client_rendered_shell
+        && requested_graphics != crate::config::GraphicsProtocolConfig::Off;
     let pixel_geometry_enabled = kitty_graphics_enabled || attach_escape.is_some();
     let endpoint_keybindings = shell_config
         .as_ref()
@@ -218,6 +286,8 @@ fn run_client_with_mode(
         redraw_on_focus_gained,
         host_cursor,
         kitty_graphics_enabled,
+        host_graphics: crate::kitty_graphics::HostGraphicsProtocol::None,
+        sixel_cell_size: None,
         pixel_geometry_enabled,
         pixel_geometry_fallback: kitty_graphics_enabled,
         mouse_capture_active: mouse_capture,
@@ -273,6 +343,31 @@ fn run_client_with_mode(
         terminal_guard.host_escape_disambiguation_active();
     loop_config.host_sgr_pixel_mouse = terminal_guard.host_sgr_pixel_mouse();
     loop_config.initial_host_input = terminal_guard.take_buffered_host_input();
+    loop_config.host_graphics = resolve_host_graphics(
+        requested_graphics,
+        kitty_graphics_enabled,
+        terminal_guard.host_graphics(),
+    );
+    loop_config.sixel_cell_size = terminal_guard.host_cell_size();
+    loop_config.kitty_graphics_enabled = kitty_graphics_enabled
+        && loop_config.host_graphics != crate::kitty_graphics::HostGraphicsProtocol::None;
+    if let Some(shell) = loop_config.shell_config.take() {
+        loop_config.shell_config =
+            Some(shell.with_host_graphics(loop_config.host_graphics, loop_config.sixel_cell_size));
+    }
+    tracing::info!(
+        protocol = ?loop_config.host_graphics,
+        cell_width_px = loop_config.sixel_cell_size.map(|size| size.0),
+        cell_height_px = loop_config.sixel_cell_size.map(|size| size.1),
+        "host graphics protocol"
+    );
+    if loop_config.host_graphics == crate::kitty_graphics::HostGraphicsProtocol::Sixel
+        && loop_config.sixel_cell_size.is_none()
+    {
+        tracing::warn!(
+            "the outer terminal did not answer the CSI 16 t cell size query; Sixel images use the assumed cell size and may not align with the terminal grid"
+        );
+    }
 
     let shell_surface_size = loop_config
         .shell_config
@@ -290,6 +385,8 @@ fn run_client_with_mode(
                 HandshakePixelCapabilities {
                     exact_geometry: exact_cell_size,
                     sgr_mouse: loop_config.host_sgr_pixel_mouse == Some(true),
+                    direct_graphics: loop_config.host_graphics
+                        == crate::kitty_graphics::HostGraphicsProtocol::Kitty,
                 },
                 shell_surface_size,
                 endpoint_keybindings,
@@ -469,6 +566,8 @@ async fn run_client_loop(
         reported_cell_size: (initial_cell_width_px, initial_cell_height_px),
         sound_config: config.sound_config,
         kitty_graphics_enabled: config.kitty_graphics_enabled,
+        host_graphics: config.host_graphics,
+        sixel: crate::client::sixel::RenderCache::default(),
         pixel_geometry_enabled: config.pixel_geometry_enabled,
         pixel_geometry_exact: initial_pixel_geometry_exact,
         host_sgr_pixel_mouse: config.host_sgr_pixel_mouse,
@@ -791,6 +890,8 @@ async fn run_client_loop(
                     cell_height_px: state.reported_cell_size.1,
                     pixel_geometry_exact: state.pixel_geometry_exact,
                     pixel_mouse: state.pixel_mouse_available(),
+                    direct_graphics: state.host_graphics
+                        == crate::kitty_graphics::HostGraphicsProtocol::Kitty,
                     surface_size: shell.surface_size(state.reported_size.0, state.reported_size.1),
                     endpoint_keybindings: config.endpoint_keybindings,
                     mouse_capture: state.shell_mouse_capture_preference,

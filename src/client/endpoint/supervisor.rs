@@ -24,6 +24,8 @@ pub(crate) struct EndpointConnectOptions {
     pub(crate) cell_height_px: u32,
     pub(crate) pixel_geometry_exact: bool,
     pub(crate) pixel_mouse: bool,
+    /// Whether this client draws pane images with Kitty graphics.
+    pub(crate) direct_graphics: bool,
     pub(crate) surface_size: ClientSurfaceSize,
     pub(crate) endpoint_keybindings: bool,
     pub(crate) mouse_capture: bool,
@@ -492,6 +494,7 @@ fn connect_once(
         super::super::HandshakePixelCapabilities {
             exact_geometry: options.pixel_geometry_exact,
             sgr_mouse: options.pixel_mouse,
+            direct_graphics: options.direct_graphics,
         },
         Some(options.surface_size),
         options.endpoint_keybindings,
@@ -582,6 +585,7 @@ mod tests {
             cell_height_px: 0,
             pixel_geometry_exact: false,
             pixel_mouse: false,
+            direct_graphics: false,
             surface_size: ClientSurfaceSize { cols: 80, rows: 24 },
             endpoint_keybindings: false,
             mouse_capture: false,

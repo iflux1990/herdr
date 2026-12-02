@@ -1044,3 +1044,53 @@ fn terminal_control_scroll_command_maps_to_attach_scroll() {
     assert_eq!(direction, AttachScrollDirection::Up);
     assert_eq!(lines, 3);
 }
+
+#[test]
+fn host_graphics_resolution_prefers_answered_protocols_and_honors_overrides() {
+    use crate::client::terminal_setup::HostGraphicsProbe;
+    use crate::config::GraphicsProtocolConfig;
+    use crate::kitty_graphics::HostGraphicsProtocol;
+
+    let kitty = HostGraphicsProbe {
+        kitty: true,
+        sixel: true,
+    };
+    let sixel = HostGraphicsProbe {
+        kitty: false,
+        sixel: true,
+    };
+    let none = HostGraphicsProbe::default();
+
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, true, kitty, None),
+        HostGraphicsProtocol::Kitty
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, true, sixel, None),
+        HostGraphicsProtocol::Sixel
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, true, none, None),
+        HostGraphicsProtocol::Kitty
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Off, true, kitty, None),
+        HostGraphicsProtocol::None
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Sixel, true, kitty, None),
+        HostGraphicsProtocol::Sixel
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, false, kitty, Some("sixel")),
+        HostGraphicsProtocol::None
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, true, kitty, Some("sixel")),
+        HostGraphicsProtocol::Sixel
+    );
+    assert_eq!(
+        resolve_host_graphics_with(GraphicsProtocolConfig::Auto, true, kitty, Some("off")),
+        HostGraphicsProtocol::None
+    );
+}

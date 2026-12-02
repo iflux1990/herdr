@@ -51,6 +51,10 @@ pub(crate) struct ClientShellConfig {
     pub(super) preferences: preferences::ClientChromePreferences,
     pub(super) startup_config_diagnostic: Option<String>,
     pub(super) startup_onboarding: bool,
+    /// Host graphics protocol, filled in after the startup probe.
+    pub(super) host_graphics: crate::kitty_graphics::HostGraphicsProtocol,
+    /// Cell size the host reports for Sixel, filled in after the startup probe.
+    pub(super) sixel_cell_size: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1030,6 +1034,14 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
+        let mut graphics = crate::kitty_graphics::surface::ClientState::new();
+        graphics.set_output_protocol(config.host_graphics);
+        if let Some((width_px, height_px)) = config.sixel_cell_size {
+            graphics.set_sixel_cell_size(crate::kitty_graphics::HostCellSize {
+                width_px: width_px.max(1),
+                height_px: height_px.max(1),
+            });
+        }
         Self {
             machine_diagnostics: Default::default(),
             config,
@@ -1038,7 +1050,7 @@ impl ClientShellState {
             pane_surface_generation: None,
             pane_surface: None,
             pending_pane_surface: None,
-            graphics: crate::kitty_graphics::surface::ClientState::new(),
+            graphics,
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
                 height_px: 1,

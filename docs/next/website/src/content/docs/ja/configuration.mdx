@@ -542,7 +542,22 @@ kitty_graphics = false
 
 既存の設定との互換性のため、従来の `experimental.kitty_graphics` 設定も引き続き使用できます。両方が設定されている場合は、`terminal.kitty_graphics` が優先されます。
 
-この設定を変更した場合は、対象の Herdr サーバーを再起動するか、クライアントを再アタッチする必要があります。リモートセッションでは、サーバー側の設定が Kitty graphics の解析を制御し、ローカルクライアント側の設定が外側のターミナルへの出力を制御します。
+Herdr は起動時に外側のターミナルのグラフィックス対応を検出します。ターミナルが Kitty プロトコルの問い合わせに応答した場合は Kitty graphics を出力します。ターミナルがデバイス属性で Sixel のみを通知した場合（ConPTY 経由の Windows Terminal など）、クライアントはパレット量子化を含めてペインの画像を自動的に Sixel に変換します。ペインアプリは引き続き内部的に Kitty プロトコルを使用するため、アプリ側の設定は不要です。
+
+この検出はターミナルクライアント側で行われるため、macOS、Linux、および WSL や SSH 経由でホストされるクライアントで動作します。ネイティブ Windows ビルドはターミナルに問い合わせできないため、`graphics_protocol = "sixel"` を設定しない限り Kitty graphics のままです。また、`CSI 16 t` を読み取れるようになるまでは想定セルサイズで Sixel 画像を生成します。
+
+ラッパーが検出応答を握りつぶす場合は、プロトコルを明示できます。
+
+```toml
+[terminal]
+graphics_protocol = "sixel" # "auto"（既定）、"kitty"、"sixel"、または "off"
+```
+
+`HERDR_GRAPHICS_PROTOCOL=kitty|sixel|off` は 1 回のクライアント実行に限り `graphics_protocol` を上書きします。Sixel 出力はホストが `CSI 16 t` で報告するセルサイズで生成されるため、Windows Terminal の固定 Sixel セルグリッドに画像が揃います。
+
+`kitty_graphics = false` はサーバー側の Kitty graphics 解析も含めてペイン画像を完全に無効化し、`graphics_protocol` より優先されます。解析は維持したまま画像出力だけを止める場合は `graphics_protocol = "off"` を使用してください。
+
+`kitty_graphics` または `graphics_protocol` を変更した場合は、対象の Herdr サーバーを再起動するか、クライアントを再アタッチする必要があります。リモートセッションでは、サーバー側の設定が Kitty graphics の解析を制御し、ローカルクライアントの `graphics_protocol` が外側のターミナルへの出力を制御します。
 
 ## Agent セッション復元
 

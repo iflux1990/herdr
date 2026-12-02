@@ -546,7 +546,22 @@ kitty_graphics = false
 
 The legacy `experimental.kitty_graphics` setting remains accepted for existing configurations. `terminal.kitty_graphics` takes precedence when both are set.
 
-Changing this setting requires restarting the affected Herdr server or reattaching the client. In remote sessions, the server's setting controls Kitty graphics parsing, while the local client's setting controls output to the outer terminal.
+Herdr probes the outer terminal for graphics support at startup. When the terminal answers the Kitty protocol query, Herdr keeps emitting Kitty graphics. When the terminal only advertises Sixel in its device attributes (for example Windows Terminal through ConPTY), the client translates the pane image data to Sixel automatically, including palette quantization. Pane applications keep using the Kitty protocol internally; no application setting is required.
+
+The probe belongs to the terminal client, so it runs on macOS, Linux, and any client hosted through WSL or SSH. The native Windows build cannot query the terminal: it keeps Kitty graphics unless `graphics_protocol = "sixel"` is set, and Sixel images there are sized from the assumed cell size until the client can read `CSI 16 t`.
+
+Force a protocol when a wrapper hides the probe replies:
+
+```toml
+[terminal]
+graphics_protocol = "sixel" # "auto" (default), "kitty", "sixel", or "off"
+```
+
+`HERDR_GRAPHICS_PROTOCOL=kitty|sixel|off` overrides `graphics_protocol` for one client run. Sixel output is generated at the cell size the host reports for `CSI 16 t`, so images align with Windows Terminal's fixed Sixel cell grid.
+
+`kitty_graphics = false` disables pane images entirely, including kitty graphics parsing on the server, and takes precedence over `graphics_protocol`. Use `graphics_protocol = "off"` to keep parsing but stop all image output.
+
+Changing `kitty_graphics` or `graphics_protocol` requires restarting the affected Herdr server or reattaching the client. In remote sessions, the server's setting controls Kitty graphics parsing, while the local client's `graphics_protocol` controls output to the outer terminal.
 
 ## Agent session restore
 

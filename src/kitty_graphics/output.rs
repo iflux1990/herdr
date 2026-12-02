@@ -3,15 +3,45 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use crate::protocol::SurfaceGraphicsFormat;
+use ratatui::layout::Rect;
+
 #[derive(Clone, Debug)]
 pub(crate) enum GraphicsOperation {
     Bytes(Vec<u8>),
     Upload { control: String, data: Arc<[u8]> },
 }
 
+/// One visible image piece that the host terminal must receive as Sixel
+/// instead of Kitty graphics. The client encodes this lazily so unchanged
+/// images keep their cached Sixel bytes across frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SixelPlacement {
+    /// Stable across frames for the same source image piece and position.
+    pub(crate) id: u64,
+    pub(crate) rect: Rect,
+    pub(crate) z: i32,
+    pub(crate) image_width: u32,
+    pub(crate) image_height: u32,
+    pub(crate) format: SurfaceGraphicsFormat,
+    pub(crate) source_x: u32,
+    pub(crate) source_y: u32,
+    pub(crate) source_width: u32,
+    pub(crate) source_height: u32,
+    pub(crate) x_offset: u32,
+    pub(crate) y_offset: u32,
+    pub(crate) target_width: u32,
+    pub(crate) target_height: u32,
+    pub(crate) data_fingerprint: u64,
+    pub(crate) data: Arc<[u8]>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GraphicsOutput {
     pub(crate) operations: Vec<GraphicsOperation>,
+    /// Placements to encode as Sixel once the client knows which host rows
+    /// this frame repainted. Always empty for Kitty hosts and headless output.
+    pub(crate) sixel: Vec<SixelPlacement>,
 }
 
 impl GraphicsOutput {
@@ -28,15 +58,20 @@ impl GraphicsOutput {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.operations.is_empty()
+        self.operations.is_empty() && self.sixel.is_empty()
     }
 
     pub(crate) fn extend(&mut self, other: Self) {
         self.operations.extend(other.operations);
+        self.sixel.extend(other.sixel);
     }
 
     #[cfg(test)]
     pub(crate) fn into_inline_bytes(self) -> Vec<u8> {
+        debug_assert!(
+            self.sixel.is_empty(),
+            "sixel output is encoded by the client"
+        );
         let mut bytes = Vec::new();
         for operation in self.operations {
             match operation {

@@ -95,7 +95,7 @@ switch_ascii_input_source_in_prefix = true
 
 Windows 上的部分智能体可以接收 `ctrl+v` 并直接读取剪贴板图像。Herdr 自己的剪贴板图像读取器尚未接入本地原生 Windows 窗格,因此智能体原生图像粘贴仍取决于终端和智能体。`alt+v` 等智能体图像粘贴快捷键不会增加由 Herdr 管理的本地剪贴板桥。远程剪贴板图像桥通过连接 Linux/macOS/Windows 主机的 `herdr --remote` 单独受支持。
 
-Kitty graphics 默认启用，并取决于外层终端。Herdr 会像在其他平台上一样在 Windows 上输出 Kitty graphics protocol。这个路径已在 Windows WezTerm 托管 WSL 中 Herdr 的配置下得到验证，但原生 Windows 的各种终端与 ConPTY 组合尚未全部验证。Windows Terminal 不提供 Herdr 使用的 Kitty graphics 路径。如果外层终端无法正确处理图形输出，请设置 `[terminal].kitty_graphics = false`。
+Herdr 会在客户端运行于 macOS、Linux 或通过 WSL/SSH 时，于启动阶段探测外层终端的图形协议。WezTerm 和 Ghostty 会收到 Kitty graphics，Windows Terminal 会收到由 Herdr 客户端根据窗格图像数据生成的 Sixel 输出；该路径已在 Windows WezTerm 以及通过 WSL 托管 Herdr 的 Windows Terminal 中验证。原生 Windows 构建无法探测终端，因此除非在 `[terminal]` 中设置 `graphics_protocol = "sixel"`，否则仍使用 Kitty graphics；此时图像尺寸按假设的单元格尺寸计算，而不是 `CSI 16 t`。若包装层吞掉了能力探测响应，可用 `graphics_protocol = "sixel"` 或 `"kitty"` 强制指定。Windows Terminal 1.22 之前的版本不支持任何图像协议，请使用 `graphics_protocol = "off"`（或 `[terminal].kitty_graphics = false`）。
 
 ## 已知注意事项
 

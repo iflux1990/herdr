@@ -249,6 +249,20 @@ pub enum ShellModeConfig {
     NonLogin,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphicsProtocolConfig {
+    /// Probe the outer terminal and prefer Kitty when both are available.
+    #[default]
+    Auto,
+    /// Always emit the Kitty graphics protocol.
+    Kitty,
+    /// Always emit Sixel, even when the outer terminal also supports Kitty.
+    Sixel,
+    /// Do not emit graphics at all.
+    Off,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct TerminalConfig {
@@ -260,6 +274,8 @@ pub struct TerminalConfig {
     pub new_cwd: NewTerminalCwdConfig,
     /// Render Kitty graphics in compatible outer terminals. Default: true.
     pub kitty_graphics: Option<bool>,
+    /// Graphics protocol used for images in the outer terminal. Default: auto.
+    pub graphics_protocol: GraphicsProtocolConfig,
 }
 
 #[derive(Debug, Deserialize)]

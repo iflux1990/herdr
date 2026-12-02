@@ -215,6 +215,8 @@ pub(crate) struct ClientState {
     native_image_ids: HashMap<SurfaceGraphicsAssetKey, u32>,
     assets: HashMap<SurfaceGraphicsAssetKey, Arc<[u8]>>,
     host: HostGraphicsCache,
+    output_protocol: crate::kitty_graphics::HostGraphicsProtocol,
+    sixel_cell_size: HostCellSize,
     trusted_direct: HashMap<SurfaceGraphicsAssetKey, u32>,
     reset_pending: bool,
     stale_images: Vec<u32>,
@@ -224,6 +226,17 @@ pub(crate) struct ClientState {
 impl ClientState {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_output_protocol(
+        &mut self,
+        protocol: crate::kitty_graphics::HostGraphicsProtocol,
+    ) {
+        self.output_protocol = protocol;
+    }
+
+    pub(crate) fn set_sixel_cell_size(&mut self, cell: HostCellSize) {
+        self.sixel_cell_size = cell;
     }
 
     fn image_id(&self, key: &SurfaceGraphicsAssetKey) -> u32 {
@@ -263,6 +276,12 @@ impl ClientState {
         image_id: u32,
     ) -> bool {
         if matches!(key.source, SurfaceGraphicsSource::Terminal { .. }) {
+            // The native file transport only forwards Kitty commands to the
+            // terminal. A host drawn through another protocol needs the inline
+            // bytes so the client can encode the image itself.
+            if self.output_protocol != crate::kitty_graphics::HostGraphicsProtocol::Kitty {
+                return false;
+            }
             return !self.stale_images.contains(&image_id)
                 && !self.forced_delete_images.contains(&image_id)
                 && (image_id == native_host_image_id(&self.scope, key)
@@ -534,9 +553,81 @@ impl ClientState {
             })
             .collect::<Vec<_>>();
         let mut output = GraphicsOutput::from_bytes(bytes);
+        if self.output_protocol == crate::kitty_graphics::HostGraphicsProtocol::Sixel {
+            let cell = if self.sixel_cell_size.is_known() {
+                self.sixel_cell_size
+            } else {
+                cell_size
+            };
+            output.sixel = placements
+                .iter()
+                .filter_map(|placement| self.sixel_placement(placement, cell))
+                .collect();
+            return output;
+        }
         self.host.request_placement_replay();
         output.extend(encode_graphics_output(&mut self.host, &placements));
         output
+    }
+
+    fn sixel_placement(
+        &self,
+        placement: &HostPlacement,
+        cell_size: HostCellSize,
+    ) -> Option<crate::kitty_graphics::SixelPlacement> {
+        let (clipped, _) = clipped_placement(placement)?;
+        let data = placement.raw_data.clone()?;
+        if data.is_empty() {
+            return None;
+        }
+        let target_width = clipped.cols.checked_mul(cell_size.width_px)?.max(1);
+        let target_height = clipped.rows.checked_mul(cell_size.height_px)?.max(1);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        placement.source_key.hash(&mut hasher);
+        placement.placement.image_id.hash(&mut hasher);
+        placement.placement.placement_id.hash(&mut hasher);
+        let id = hasher.finish();
+        let mut signature = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut signature);
+        placement.placement.image_width.hash(&mut signature);
+        placement.placement.image_height.hash(&mut signature);
+        placement.placement.data_fingerprint.hash(&mut signature);
+        placement.placement.data_len.hash(&mut signature);
+        clipped.source_x.hash(&mut signature);
+        clipped.source_y.hash(&mut signature);
+        clipped.source_width.hash(&mut signature);
+        clipped.source_height.hash(&mut signature);
+        clipped.x_offset.hash(&mut signature);
+        clipped.y_offset.hash(&mut signature);
+        target_width.hash(&mut signature);
+        target_height.hash(&mut signature);
+        Some(crate::kitty_graphics::SixelPlacement {
+            id,
+            rect: Rect::new(
+                clipped.x,
+                clipped.y,
+                clipped.cols.min(u32::from(u16::MAX)) as u16,
+                clipped.rows.min(u32::from(u16::MAX)) as u16,
+            ),
+            z: placement.placement.z,
+            image_width: placement.placement.image_width,
+            image_height: placement.placement.image_height,
+            format: match placement.placement.format {
+                KittyImageFormat::Rgb => SurfaceGraphicsFormat::Rgb,
+                KittyImageFormat::Rgba => SurfaceGraphicsFormat::Rgba,
+                KittyImageFormat::Png => SurfaceGraphicsFormat::Png,
+            },
+            source_x: clipped.source_x,
+            source_y: clipped.source_y,
+            source_width: clipped.source_width,
+            source_height: clipped.source_height,
+            x_offset: clipped.x_offset,
+            y_offset: clipped.y_offset,
+            target_width,
+            target_height,
+            data_fingerprint: signature.finish(),
+            data,
+        })
     }
 }
 
@@ -1157,6 +1248,74 @@ mod tests {
     }
 
     #[test]
+    fn sixel_output_collects_placements_instead_of_kitty_commands() {
+        let mut state = ClientState::default();
+        state.set_scope("sixel-host");
+        state.set_output_protocol(crate::kitty_graphics::HostGraphicsProtocol::Sixel);
+        state.set_sixel_cell_size(HostCellSize {
+            width_px: 10,
+            height_px: 20,
+        });
+        let target = SurfaceGraphicsTarget::Pane {
+            pane_id: "pane".into(),
+        };
+        state.set_scene(scene(asset(target, 1, vec![255, 0, 0, 255]), 2, 1));
+
+        let output = state.encode_output(
+            Visibility::Main,
+            (10, 5),
+            None,
+            HostCellSize {
+                width_px: 8,
+                height_px: 16,
+            },
+            &Occlusion::default(),
+        );
+
+        assert!(output.operations.is_empty());
+        assert_eq!(output.sixel.len(), 1);
+        let placement = &output.sixel[0];
+        assert_eq!(placement.rect, Rect::new(12, 6, 1, 1));
+        assert_eq!(placement.target_width, 10);
+        assert_eq!(placement.target_height, 20);
+        assert_eq!(placement.data.as_ref(), &[255, 0, 0, 255]);
+        assert!(state.host.images.is_empty());
+    }
+
+    #[test]
+    fn sixel_output_falls_back_to_the_geometry_cell_size() {
+        let mut state = ClientState::default();
+        state.set_scope("sixel-fallback");
+        state.set_output_protocol(crate::kitty_graphics::HostGraphicsProtocol::Sixel);
+        state.set_scene(scene(
+            asset(
+                SurfaceGraphicsTarget::Pane {
+                    pane_id: "pane".into(),
+                },
+                1,
+                vec![255, 0, 0, 255],
+            ),
+            0,
+            0,
+        ));
+
+        let output = state.encode_output(
+            Visibility::Main,
+            (0, 0),
+            None,
+            HostCellSize {
+                width_px: 8,
+                height_px: 16,
+            },
+            &Occlusion::default(),
+        );
+
+        assert_eq!(output.sixel.len(), 1);
+        assert_eq!(output.sixel[0].target_width, 8);
+        assert_eq!(output.sixel[0].target_height, 16);
+    }
+
+    #[test]
     fn legacy_pane_layer_scene_still_uploads_and_places() {
         let mut state = ClientState::default();
         state.set_scope("old-server-pane-layer");
@@ -1252,6 +1411,31 @@ mod tests {
             .unwrap()
             .contains(&format!("a=d,d=I,i={id}")));
         assert!(state.host.images.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sixel_hosts_refuse_native_file_adoption() {
+        let mut state = ClientState::default();
+        state.set_scope("sixel-native-files");
+        state.set_output_protocol(crate::kitty_graphics::HostGraphicsProtocol::Sixel);
+        let image = asset(
+            SurfaceGraphicsTarget::Pane {
+                pane_id: "p1".into(),
+            },
+            1,
+            vec![1, 2, 3, 255],
+        );
+        let mut metadata = scene(image.clone(), 0, 0);
+        metadata.assets.clear();
+        state.set_scene(metadata);
+        let id = native_host_image_id(state.scope(), &image.key);
+
+        // The inline bytes are gone, so the client must refuse the transfer and
+        // let the server fall back to inline assets it can encode as Sixel.
+        assert!(!state.accepts_direct_asset(&image.key, id));
+        assert!(!state.trust_direct_asset(&image.key, id));
+        assert!(state.assets.is_empty());
     }
 
     #[cfg(unix)]

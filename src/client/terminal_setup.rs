@@ -49,6 +49,8 @@ pub(super) fn setup_terminal_with_capabilities(
     let mut terminal_guard = TerminalGuard {
         host_escape_disambiguation_active: false,
         host_sgr_pixel_mouse: None,
+        host_graphics: HostGraphicsProbe::default(),
+        host_cell_size: None,
         buffered_host_input: Vec::new(),
         reset_keyboard_enhancements: false,
         reset_modify_other_keys: false,
@@ -125,6 +127,11 @@ pub(super) fn setup_terminal_with_capabilities(
 
     terminal_guard.host_escape_disambiguation_active = host_probe.escape_disambiguation;
     terminal_guard.host_sgr_pixel_mouse = host_probe.sgr_pixel_mouse;
+    terminal_guard.host_graphics = HostGraphicsProbe {
+        kitty: host_probe.kitty_graphics,
+        sixel: host_probe.sixel_graphics,
+    };
+    terminal_guard.host_cell_size = host_probe.cell_size;
     terminal_guard.buffered_host_input = buffered_host_input;
     Ok(terminal_guard)
 }
@@ -137,6 +144,8 @@ pub(super) fn should_enable_host_color_scheme_reports(enable_client_protocols: b
 pub(super) struct TerminalGuard {
     host_escape_disambiguation_active: bool,
     host_sgr_pixel_mouse: Option<bool>,
+    host_graphics: HostGraphicsProbe,
+    host_cell_size: Option<(u32, u32)>,
     buffered_host_input: Vec<u8>,
     reset_keyboard_enhancements: bool,
     reset_modify_other_keys: bool,
@@ -160,6 +169,9 @@ struct HostKeyboardProbeResponses {
     flags: Option<u16>,
     sgr_pixel_mouse_status: Option<u8>,
     primary_device_attributes: bool,
+    kitty_graphics: bool,
+    sixel_graphics: bool,
+    cell_size: Option<(u32, u32)>,
 }
 
 /// What the startup probe learned about the host terminal.
@@ -168,21 +180,41 @@ pub(super) struct HostTerminalProbe {
     pub(super) escape_disambiguation: bool,
     /// None when the host did not answer; exact pixel input stays disabled.
     pub(super) sgr_pixel_mouse: Option<bool>,
+    pub(super) kitty_graphics: bool,
+    pub(super) sixel_graphics: bool,
+    /// Cell size the host reports for Sixel (`CSI 16 t`), when it answered.
+    pub(super) cell_size: Option<(u32, u32)>,
+}
+
+/// Graphics protocols the outer terminal acknowledged at startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HostGraphicsProbe {
+    pub(super) kitty: bool,
+    pub(super) sixel: bool,
 }
 
 #[cfg(not(windows))]
 fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>) {
-    const FULL_QUERY: &[u8] = b"\x1b[?1016$p\x1b[?u\x1b[c";
+    // Kitty answers this query with `ESC _ Gi=31;OK ESC \`. A terminal that
+    // only speaks Sixel ignores it and reports feature 4 in its DA1 reply.
+    // The pixelless ConPTY path also needs the 16t cell size for Sixel output.
+    const GRAPHICS_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=32,q=2;AAAAAA==\x1b\\";
+    const CELL_SIZE_QUERY: &[u8] = b"\x1b[16t";
     const PIXEL_MOUSE_QUERY: &[u8] = b"\x1b[?1016$p\x1b[c";
 
     let mut buffered_input = Vec::new();
     let query = if query_keyboard {
-        FULL_QUERY
+        [
+            GRAPHICS_QUERY,
+            CELL_SIZE_QUERY,
+            b"\x1b[?1016$p\x1b[?u\x1b[c",
+        ]
+        .concat()
     } else {
-        PIXEL_MOUSE_QUERY
+        PIXEL_MOUSE_QUERY.to_vec()
     };
     if let Err(err) = io::stdout()
-        .write_all(query)
+        .write_all(&query)
         .and_then(|()| io::stdout().flush())
     {
         tracing::debug!(%err, "host capability query unavailable");
@@ -246,6 +278,9 @@ fn host_terminal_probe(responses: &HostKeyboardProbeResponses) -> HostTerminalPr
     HostTerminalProbe {
         escape_disambiguation: host_escape_disambiguation_confirmed(responses),
         sgr_pixel_mouse,
+        kitty_graphics: responses.kitty_graphics,
+        sixel_graphics: responses.sixel_graphics,
+        cell_size: responses.cell_size,
     }
 }
 
@@ -282,7 +317,35 @@ fn consume_host_keyboard_probe_responses(
             let Some(control_string_end) = control_string_end else {
                 break;
             };
+            if buffered_input[offset..].starts_with(b"\x1b_G") {
+                if kitty_graphics_probe_ok(&buffered_input[offset..offset + control_string_end]) {
+                    responses.kitty_graphics = true;
+                }
+                buffered_input.drain(offset..offset + control_string_end);
+                continue;
+            }
             offset += control_string_end;
+            continue;
+        }
+        if buffered_input[offset..].starts_with(b"\x1b[6;") {
+            let start = offset;
+            let mut end = start + 3;
+            while end < buffered_input.len()
+                && (buffered_input[end].is_ascii_digit() || buffered_input[end] == b';')
+            {
+                end += 1;
+            }
+            if end == buffered_input.len() {
+                break;
+            }
+            if buffered_input[end] == b't' {
+                if let Some(cell_size) = parse_cell_size_report(&buffered_input[start + 2..end]) {
+                    responses.cell_size = Some(cell_size);
+                    buffered_input.drain(start..=end);
+                    continue;
+                }
+            }
+            offset += 1;
             continue;
         }
         if !buffered_input[offset..].starts_with(b"\x1b[?") {
@@ -334,6 +397,10 @@ fn consume_host_keyboard_probe_responses(
                     .all(|byte| byte.is_ascii_digit() || *byte == b';') =>
             {
                 responses.primary_device_attributes = true;
+                responses.sixel_graphics = body
+                    .split(|byte| *byte == b';')
+                    .skip(1)
+                    .any(|feature| feature == b"4");
                 true
             }
             _ => false,
@@ -354,13 +421,38 @@ fn parse_sgr_pixel_mouse_status(body: &[u8]) -> Option<u8> {
     (fields.next().is_none() && status <= 4).then_some(status)
 }
 
+/// `CSI 6 ; height ; width t` is the cell-size report Windows Terminal and
+/// xterm send for `CSI 16 t`.
+#[cfg(not(windows))]
+fn parse_cell_size_report(body: &[u8]) -> Option<(u32, u32)> {
+    let mut fields = body.split(|byte| *byte == b';');
+    (fields.next()? == b"6").then_some(())?;
+    let height = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    let width = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    (fields.next().is_none() && width > 0 && height > 0).then_some((width, height))
+}
+
+#[cfg(not(windows))]
+fn kitty_graphics_probe_ok(bytes: &[u8]) -> bool {
+    let Some(inner) = bytes.strip_prefix(b"\x1b_G").and_then(|rest| {
+        rest.strip_suffix(b"\x1b\\")
+            .or_else(|| rest.strip_suffix(b"\x07"))
+    }) else {
+        return false;
+    };
+    let Some(separator) = inner.iter().position(|byte| *byte == b';') else {
+        return false;
+    };
+    &inner[separator + 1..] == b"OK"
+}
+
 #[cfg(not(windows))]
 fn host_control_string_end(bytes: &[u8]) -> Option<Option<usize>> {
     if bytes.first() != Some(&0x1b) {
         return None;
     }
 
-    let allow_bel = if bytes.starts_with(b"\x1b]") {
+    let allow_bel = if bytes.starts_with(b"\x1b]") || bytes.starts_with(b"\x1b_G") {
         true
     } else if bytes
         .get(1)
@@ -811,6 +903,14 @@ impl TerminalGuard {
         self.host_sgr_pixel_mouse
     }
 
+    pub(super) fn host_graphics(&self) -> HostGraphicsProbe {
+        self.host_graphics
+    }
+
+    pub(super) fn host_cell_size(&self) -> Option<(u32, u32)> {
+        self.host_cell_size
+    }
+
     pub(super) fn take_buffered_host_input(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.buffered_host_input)
     }
@@ -973,6 +1073,8 @@ mod tests {
         TerminalGuard {
             host_escape_disambiguation_active: kitty_confirmed,
             host_sgr_pixel_mouse: None,
+            host_graphics: HostGraphicsProbe::default(),
+            host_cell_size: None,
             buffered_host_input: Vec::new(),
             reset_keyboard_enhancements: client_protocols,
             reset_modify_other_keys: modify_other_keys_sequence.is_some(),
@@ -1141,6 +1243,55 @@ mod tests {
             );
             assert!(buffered.is_empty());
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_capability_probe_detects_graphics_protocols_and_cell_size() {
+        let stream = b"before\x1b_Gi=31;OK\x1b\\-\x1b[6;20;10t-\x1b[?62;4;22cafter";
+
+        for split in 1..stream.len() {
+            let mut buffered = Vec::new();
+            let mut responses = HostKeyboardProbeResponses::default();
+            buffered.extend_from_slice(&stream[..split]);
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+            buffered.extend_from_slice(&stream[split..]);
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+
+            let probe = host_terminal_probe(&responses);
+            assert!(probe.kitty_graphics, "split {split}");
+            assert!(probe.sixel_graphics, "split {split}");
+            assert_eq!(probe.cell_size, Some((10, 20)), "split {split}");
+            assert_eq!(buffered, b"before--after", "split {split}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn host_capability_probe_requires_an_ok_kitty_reply() {
+        for reply in [
+            b"\x1b_Gi=31;EINVAL\x1b\\".as_slice(),
+            b"\x1b_Gi=31;OK".as_slice(),
+        ] {
+            let mut buffered = reply.to_vec();
+            let mut responses = HostKeyboardProbeResponses::default();
+            consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+            assert!(!host_terminal_probe(&responses).kitty_graphics);
+        }
+        let mut buffered = b"\x1b_Gi=31;OK\x07".to_vec();
+        let mut responses = HostKeyboardProbeResponses::default();
+        consume_host_keyboard_probe_responses(&mut buffered, &mut responses);
+        assert!(host_terminal_probe(&responses).kitty_graphics);
+        assert!(buffered.is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn cell_size_reports_use_width_height_after_the_status() {
+        assert_eq!(parse_cell_size_report(b"6;20;10"), Some((10, 20)));
+        assert_eq!(parse_cell_size_report(b"6;0;0"), None);
+        assert_eq!(parse_cell_size_report(b"4;20;10"), None);
+        assert_eq!(parse_cell_size_report(b"6;20"), None);
     }
 
     #[cfg(not(windows))]

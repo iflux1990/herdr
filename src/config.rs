@@ -23,10 +23,10 @@ pub use self::{
     },
     model::{
         validated_sidebar_bounds, AgentPanelSortConfig, Config, ConfigReloadReport,
-        ConfigReloadStatus, HostCursorModeConfig, NewTerminalCwdConfig, PaneBordersConfig,
-        ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle, TabBarPositionConfig,
-        ToastClipboardPosition, ToastConfig, ToastDelivery, ToastHerdrPosition,
-        UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
+        ConfigReloadStatus, GraphicsProtocolConfig, HostCursorModeConfig, NewTerminalCwdConfig,
+        PaneBordersConfig, ShellModeConfig, SidebarCollapsedModeConfig, StatusIndicatorStyle,
+        TabBarPositionConfig, ToastClipboardPosition, ToastConfig, ToastDelivery,
+        ToastHerdrPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
     },
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, SidebarConfig, SidebarTokenStyle,
@@ -100,6 +100,12 @@ impl Config {
             .kitty_graphics
             .or(self.experimental.kitty_graphics)
             .unwrap_or(true)
+    }
+
+    /// Requested graphics protocol for the outer terminal. Runtime probing
+    /// still decides which protocol is actually available in `auto` mode.
+    pub fn graphics_protocol(&self) -> crate::config::model::GraphicsProtocolConfig {
+        self.terminal.graphics_protocol
     }
 
     pub fn prefix_keys(&self) -> Vec<(KeyCode, KeyModifiers)> {

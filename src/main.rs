@@ -120,6 +120,12 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # Render pane images in Kitty graphics-compatible outer terminals.
 # kitty_graphics = true
 
+# Graphics protocol for pane images: "auto", "kitty", "sixel", or "off".
+# "auto" probes the outer terminal and translates images to Sixel when the
+# terminal does not support Kitty graphics. Default: auto.
+# kitty_graphics = false disables pane images entirely and takes precedence.
+# graphics_protocol = "auto"
+
 [update]
 # Update channel used by background version checks and `herdr update`.
 # Stable builds default to "stable". Windows preview builds default to "preview"

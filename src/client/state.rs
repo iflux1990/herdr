@@ -49,6 +49,9 @@ pub(super) struct ClientState {
     pub(super) reported_cell_size: (u32, u32),
     pub(super) sound_config: crate::config::SoundConfig,
     pub(super) kitty_graphics_enabled: bool,
+    /// Protocol used to draw images in the outer terminal.
+    pub(super) host_graphics: crate::kitty_graphics::HostGraphicsProtocol,
+    pub(super) sixel: crate::client::sixel::RenderCache,
     pub(super) pixel_geometry_enabled: bool,
     pub(super) pixel_geometry_exact: bool,
     /// The host's answer to the SGR pixel mouse probe; None when unknown.
@@ -118,6 +121,8 @@ impl ClientState {
             reported_cell_size: (0, 0),
             sound_config: Default::default(),
             kitty_graphics_enabled: false,
+            host_graphics: crate::kitty_graphics::HostGraphicsProtocol::None,
+            sixel: crate::client::sixel::RenderCache::default(),
             pixel_geometry_enabled: false,
             pixel_geometry_exact: false,
             host_sgr_pixel_mouse: None,
@@ -332,6 +337,13 @@ impl ClientState {
         {
             crate::render_prof::event("client_surface_patch.fallback.repaint");
             return Ok(false);
+        }
+        if self.host_graphics == crate::kitty_graphics::HostGraphicsProtocol::Sixel {
+            let rows = patch.rows.iter().map(|row| row.y).collect::<Vec<_>>();
+            if self.sixel.intersects_rows(&rows) {
+                crate::render_prof::event("client_surface_patch.fallback.sixel");
+                return Ok(false);
+            }
         }
         let rows = if self.draw_host_cursor {
             let Some(rows) = self
@@ -563,7 +575,7 @@ impl ClientState {
         }
         let frame_output::ComposedFrame {
             frame: mut frame_data,
-            graphics,
+            mut graphics,
         } = frame_data.into();
         // With capture enabled, host OSC 8 can intercept Ctrl-click before plugins.
         // Keep semantic links internally and restore native links when capture is off.
@@ -575,15 +587,33 @@ impl ClientState {
         } else {
             frame_data
         };
+        let sixel_placements = std::mem::take(&mut graphics.sixel);
+        let sixel_mode = self.host_graphics == crate::kitty_graphics::HostGraphicsProtocol::Sixel;
+        let sixel_needs_clear = sixel_mode && self.sixel.needs_clear(&sixel_placements);
+        let repaint = self.repaint_pending || sixel_needs_clear;
         let encoded = if self.draw_host_cursor {
             self.blit_encoder
-                .encode_with_suppressed_visible_cursor(&frame_data, self.repaint_pending)
+                .encode_with_suppressed_visible_cursor(&frame_data, repaint)
         } else {
-            self.blit_encoder.encode(&frame_data, self.repaint_pending)
+            self.blit_encoder.encode(&frame_data, repaint)
         };
+        if sixel_mode {
+            let changed = if encoded.full {
+                None
+            } else {
+                self.blit_encoder.changed_row_ranges(&frame_data, repaint)
+            };
+            let bytes = self
+                .sixel
+                .render(&sixel_placements, encoded.full, changed.as_deref());
+            if !bytes.is_empty() {
+                graphics.push_bytes(bytes);
+            }
+        }
         if let Err(error) = self.write_composed_output(writer, &encoded.bytes, graphics) {
             tracing::warn!(%error, "failed to present client frame");
             self.repaint_pending = true;
+            self.sixel.reset();
             return false;
         }
         self.blit_encoder.commit(frame_data, encoded);
@@ -856,5 +886,96 @@ mod native_cleanup_tests {
             String::from_utf8(output).unwrap().matches("a=d,").count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod sixel_present_tests {
+    use super::*;
+    use crate::kitty_graphics::{GraphicsOutput, HostGraphicsProtocol, SixelPlacement};
+    use crate::protocol::{CellData, FrameData};
+    use ratatui::layout::Rect;
+    use std::sync::Arc;
+
+    fn frame(width: u16, height: u16) -> FrameData {
+        FrameData {
+            cells: vec![
+                CellData {
+                    symbol: " ".into(),
+                    fg: 0,
+                    bg: 0,
+                    modifier: 0,
+                    skip: false,
+                    hyperlink: None,
+                };
+                usize::from(width) * usize::from(height)
+            ],
+            width,
+            height,
+            cursor: None,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        }
+    }
+
+    fn placement() -> SixelPlacement {
+        SixelPlacement {
+            id: 7,
+            rect: Rect::new(2, 1, 2, 1),
+            z: 0,
+            image_width: 1,
+            image_height: 1,
+            format: crate::protocol::SurfaceGraphicsFormat::Rgba,
+            source_x: 0,
+            source_y: 0,
+            source_width: 1,
+            source_height: 1,
+            x_offset: 0,
+            y_offset: 0,
+            target_width: 2,
+            target_height: 6,
+            data_fingerprint: 9,
+            data: Arc::from([255u8, 0, 0, 255]),
+        }
+    }
+
+    fn composed(placement: Option<SixelPlacement>) -> crate::client::frame_output::ComposedFrame {
+        let mut graphics = GraphicsOutput::default();
+        if let Some(placement) = placement {
+            graphics.sixel.push(placement);
+        }
+        crate::client::frame_output::ComposedFrame {
+            frame: frame(20, 10),
+            graphics,
+        }
+    }
+
+    #[test]
+    fn sixel_frames_emit_once_then_clear_when_the_image_disappears() {
+        let mut state = ClientState::test_new();
+        state.kitty_graphics_enabled = true;
+        state.host_graphics = HostGraphicsProtocol::Sixel;
+
+        let mut first = Vec::new();
+        assert!(state.try_present_frame_to(&mut first, composed(Some(placement()))));
+        let first = String::from_utf8(first).expect("terminal output");
+        assert!(first.contains("\x1b[2;3H"), "{first:?}");
+        assert!(first.contains("\x1bP0;0;0q"), "{first:?}");
+        assert!(first.contains("#0~~"), "{first:?}");
+
+        let mut unchanged = Vec::new();
+        assert!(state.try_present_frame_to(&mut unchanged, composed(Some(placement()))));
+        assert!(!String::from_utf8_lossy(&unchanged).contains("\x1bP"));
+
+        let mut cleared = Vec::new();
+        assert!(state.try_present_frame_to(&mut cleared, composed(None)));
+        assert!(!String::from_utf8_lossy(&cleared).contains("\x1bP"));
+        assert!(!state.sixel.needs_clear(&[]));
+
+        let mut settled = Vec::new();
+        assert!(state.try_present_frame_to(&mut settled, composed(None)));
+        assert!(!String::from_utf8_lossy(&settled).contains("\x1bP"));
+        assert!(!state.sixel.needs_clear(&[]));
+        assert!(settled.len() < cleared.len());
     }
 }

@@ -446,6 +446,18 @@
           "type": "boolean",
           "default": "true",
           "description": "Render pane images in Kitty graphics-compatible outer terminals. Applications use the standard Kitty graphics protocol through pane terminal output; the external socket pane-overlay API is no longer available. Set false to disable graphics rendering. Restart the server or reattach the client after changing it. In remote sessions, server configuration controls Kitty graphics parsing while local client configuration controls outer-terminal output."
+        },
+        {
+          "key": "terminal.graphics_protocol",
+          "type": "enum",
+          "values": [
+            "auto",
+            "kitty",
+            "sixel",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Graphics protocol used to draw pane images in the outer terminal. auto probes the outer terminal, preferring Kitty and translating image data to Sixel when the terminal only advertises Sixel (for example Windows Terminal through ConPTY). kitty and sixel force a protocol; off disables image output. Auto-detection requires a client that can probe the terminal (macOS, Linux, WSL, or SSH); the native Windows build keeps Kitty unless this is set explicitly. terminal.kitty_graphics = false disables pane images entirely and takes precedence. HERDR_GRAPHICS_PROTOCOL overrides this for one client run."
         }
       ]
     },

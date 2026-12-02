@@ -182,6 +182,8 @@ impl ClientShellConfig {
             preferences: preferences::ClientChromePreferences::default(),
             startup_config_diagnostic: None,
             startup_onboarding: false,
+            host_graphics: crate::kitty_graphics::HostGraphicsProtocol::None,
+            sixel_cell_size: None,
         }
     }
 
@@ -192,6 +194,18 @@ impl ClientShellConfig {
 
     pub(crate) fn with_startup_onboarding(mut self, show: bool) -> Self {
         self.startup_onboarding = show;
+        self
+    }
+
+    /// Applies the protocol chosen by the startup probe, before the shell is
+    /// constructed.
+    pub(crate) fn with_host_graphics(
+        mut self,
+        host_graphics: crate::kitty_graphics::HostGraphicsProtocol,
+        sixel_cell_size: Option<(u32, u32)>,
+    ) -> Self {
+        self.host_graphics = host_graphics;
+        self.sixel_cell_size = sixel_cell_size;
         self
     }
 

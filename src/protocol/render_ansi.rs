@@ -141,6 +141,42 @@ impl BlitEncoder {
         self.last_frame.as_ref() == Some(frame)
     }
 
+    /// Rows whose cells differ from the last committed frame.
+    ///
+    /// `None` means the matching [`Self::encode`] call is a full redraw (no
+    /// baseline, a size change, or an explicit repaint). Hosts that render
+    /// Sixel use this to redraw only images whose cells were overwritten.
+    pub(crate) fn changed_row_ranges(
+        &self,
+        frame: &FrameData,
+        repaint: bool,
+    ) -> Option<Vec<(u16, u16)>> {
+        if repaint {
+            return None;
+        }
+        let prev = self.last_frame.as_ref()?;
+        if prev.width != frame.width || prev.height != frame.height {
+            return None;
+        }
+        if frame.width == 0 {
+            return Some(Vec::new());
+        }
+        let width = usize::from(frame.width);
+        let mut ranges: Vec<(u16, u16)> = Vec::new();
+        for row in 0..frame.height {
+            let start = usize::from(row) * width;
+            let end = start + width;
+            if prev.cells.get(start..end) == frame.cells.get(start..end) {
+                continue;
+            }
+            match ranges.last_mut() {
+                Some((_, last)) if last.saturating_add(1) == row => *last = row,
+                _ => ranges.push((row, row)),
+            }
+        }
+        Some(ranges)
+    }
+
     pub(crate) fn encode_patch(
         &self,
         rows: &[PaneSurfacePatchRow],
@@ -1676,6 +1712,53 @@ mod tests {
             output_str.contains('H') || output_str.contains('i'),
             "should contain cell content"
         );
+    }
+
+    #[test]
+    fn changed_row_ranges_reports_repainted_rows() {
+        let prev = make_frame(
+            2,
+            3,
+            vec![
+                make_cell("a", 0, 0, 0),
+                make_cell("b", 0, 0, 0),
+                make_cell("c", 0, 0, 0),
+                make_cell("d", 0, 0, 0),
+                make_cell("e", 0, 0, 0),
+                make_cell("f", 0, 0, 0),
+            ],
+        );
+        let mut encoder = BlitEncoder::new();
+        let encoded = encoder.encode(&prev, false);
+        encoder.commit(prev, encoded);
+
+        let mut current = make_frame(
+            2,
+            3,
+            vec![
+                make_cell("a", 0, 0, 0),
+                make_cell("b", 0, 0, 0),
+                make_cell("X", 0, 0, 0),
+                make_cell("Y", 0, 0, 0),
+                make_cell("Z", 0, 0, 0),
+                make_cell("f", 0, 0, 0),
+            ],
+        );
+        assert_eq!(
+            encoder.changed_row_ranges(&current, false),
+            Some(vec![(1, 2)])
+        );
+        assert_eq!(encoder.changed_row_ranges(&current, true), None);
+
+        current.cells[4] = make_cell("e", 0, 0, 0);
+        current.cells[5] = make_cell("f", 0, 0, 0);
+        assert_eq!(
+            encoder.changed_row_ranges(&current, false),
+            Some(vec![(1, 1)])
+        );
+
+        let resized = make_frame(3, 3, vec![make_cell("a", 0, 0, 0); 9]);
+        assert_eq!(encoder.changed_row_ranges(&resized, false), None);
     }
 
     #[test]

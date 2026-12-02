@@ -99,6 +99,7 @@ fn connect_terminal_session_stream(
         HandshakePixelCapabilities {
             exact_geometry: false,
             sgr_mouse: false,
+            direct_graphics: false,
         },
         None,
         false,

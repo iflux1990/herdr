@@ -16,8 +16,19 @@ use crate::terminal::TerminalRuntimeRegistry;
 pub(crate) mod output;
 pub(crate) mod surface;
 
-pub(crate) use output::{GraphicsOperation, GraphicsOutput};
+pub(crate) use output::{GraphicsOperation, GraphicsOutput, SixelPlacement};
 use std::sync::Arc;
+
+/// How the client should emit graphics to the outer terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HostGraphicsProtocol {
+    #[default]
+    Kitty,
+    Sixel,
+    /// The host terminal has no verified image protocol. Pane applications may
+    /// still use Kitty internally when the server parses it; nothing is drawn.
+    None,
+}
 
 const KITTY_CHUNK_BYTES: usize = 3072;
 pub(crate) const HEADLESS_GRAPHICS_TRANSACTION_BUDGET: usize =
